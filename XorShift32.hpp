@@ -1,4 +1,4 @@
-﻿eee/*
+﻿/*
 ====================================================================
 [+] Lock-free thread-safe XorShift32 bit random number generator [+]
 [+] C++23 Code Standard                                          [+]
@@ -9,6 +9,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <random>
@@ -29,99 +30,106 @@
  *  - Low statistical quality compared to PCG or xoshiro.
  *  - Contending threads serialise on one atomic. For hot loops use one
  *    instance per thread, each with a DISTINCT seed: equal seeds yield
- *    identical streams.
+ *    identical streams. Distinct seeds are different positions on the same
+ *    cycle, so non-overlap is not guaranteed.
  *  - Non-copyable and non-movable.
  */
-	class XorShift32 {
-	public:
-		using result_type = std::uint32_t;
+class XorShift32 {
+public:
+	using result_type = std::uint32_t;
 
-		static constexpr result_type default_seed { 1337U };
+	static constexpr result_type default_seed { 1337U };
 
-		[[nodiscard]] static constexpr result_type min() noexcept { return 1U; }
+	[[nodiscard]] static constexpr result_type min() noexcept { return 1U; }
 
-		[[nodiscard]] static constexpr result_type max() noexcept {
-			return std::numeric_limits<result_type>::max();
-		}
+	[[nodiscard]] static constexpr result_type max() noexcept { return std::numeric_limits<result_type>::max(); }
 
-		// One XorShift32 transition: a pure function, usable at compile time.
-		[[nodiscard]] static constexpr result_type step(result_type x) noexcept {
-			x ^= x << 13U; x ^= x >> 17U; x ^= x << 5U; return x;
-		}
+	// One XorShift32 transition: a pure function, usable at compile time.
+	[[nodiscard]] static constexpr result_type step(result_type x) noexcept {
+		x ^= x << 13U; x ^= x >> 17U; x ^= x << 5U; return x;
+	}
 
-		XorShift32() noexcept = default;
+	// Folds 64 bits into 32 and applies the MurmurHash3 finalizer, so that
+	// nearby inputs yield well separated seeds.
+	[[nodiscard]] static constexpr result_type make_seed(const std::uint64_t value) noexcept {
+		auto x = static_cast<result_type>(value ^ (value >> 32U));
+		x ^= x >> 16U; x *= 0x85EB'CA6BU; x ^= x >> 13U;  x *= 0xC2B2'AE35U; x ^= x >> 16U; return sanitise(x);
+	}
 
-		// Small seeds yield weakly diffused initial outputs; scramble them
-		// (e.g. SplitMix32) if that matters.
-		explicit XorShift32(const result_type seed) noexcept : state_ { sanitise(seed) } {}
+	// Non-cryptographic seed from Unix time in nanoseconds. Pass a distinct
+	// stream number (e.g. a thread index) for each instance.
+	[[nodiscard]] static result_type time_seed(const std::uint64_t stream = 0U) noexcept {
+		const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
+		const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(since_epoch).count();
+		return make_seed(static_cast<std::uint64_t>(ns) + stream);
+	}
 
-		XorShift32(const XorShift32&) = delete;
-		XorShift32& operator=(const XorShift32&) = delete;
+	constexpr XorShift32() noexcept = default;
 
-		void setSeed(const result_type seed) noexcept {
-			state_.store(sanitise(seed), std::memory_order_relaxed);
-		}
+	// The seed is used as given (0 is remapped). Small seeds yield weakly
+	// diffused initial outputs; pass them through make_seed if that matters.
+	constexpr explicit XorShift32(const result_type seed) noexcept : state_ { sanitise(seed) } {}
 
-		// Advances the shared state by one step and returns the new state.
-		// Relaxed ordering suffices: no other memory is published through it.
-		[[nodiscard]] result_type xorShift32() noexcept {
-			auto current = state_.load(std::memory_order_relaxed);
-			result_type next {};
-			do {
-				next = step(current);
-			} while (!state_.compare_exchange_weak(current, next, std::memory_order_relaxed));
-			return next;
-		}
+	XorShift32(const XorShift32&) = delete;
+	XorShift32& operator=(const XorShift32&) = delete;
 
-		[[nodiscard]] result_type operator()() noexcept { return xorShift32(); }
+	void setSeed(const result_type seed) noexcept { state_.store(sanitise(seed), std::memory_order_relaxed); }
 
-		// Float in [0, 1) from the upper 24 bits. Zero has 255 preimages and every
-		// other value 256, because state 0 is unreachable.
-		[[nodiscard]] float getRandomFloat() noexcept {
-			return static_cast<float>(xorShift32() >> 8U) * 0x1p-24F;
-		}
+	// Advances the shared state by one step and returns the new state.
+	// Relaxed ordering suffices: no other memory is published through it.
+	[[nodiscard]] result_type xorShift32() noexcept {
+		auto current = state_.load(std::memory_order_relaxed);
+		result_type next {};
+		do {
+			next = step(current);
+		} while (!state_.compare_exchange_weak(current, next, std::memory_order_relaxed));
+		return next;
+	}
 
-		// Integer in [0, n) by multiply-shift without rejection: fast, with a
-		// relative bias of order n / 2^32. Returns 0 for n <= 1.
-		[[nodiscard]] result_type getRandomInt(const result_type n) noexcept {
-			if (n <= 1U) { return 0U; }
-			const auto product = std::uint64_t { xorShift32() - 1U } * n;
-			return static_cast<result_type>(product >> 32U);
-		}
+	[[nodiscard]] result_type operator()() noexcept { return xorShift32(); }
 
-		// Unbiased integer in [0, n): Lemire's method over the R = 2^32 - 1 source
-		// values x in [0, R), with result = x*n / R and low = x*n % R. The surplus
-		// draws are exactly those with low < R % n and are rejected. As R % n < n,
-		// the threshold R % n (a hardware division) is computed only when low < n.
-		// That path has probability about n / R, so it is rare only for small n.
-		// Returns 0 for n <= 1.
-		[[nodiscard]] result_type getRandomIntUnbiased(const result_type n) noexcept {
-			if (n <= 1U) { return 0U; }
-			constexpr std::uint64_t range { max() };
+	// Float in [0, 1) from the upper 24 bits. Zero has 255 preimages and every
+	// other value 256, because state 0 is unreachable.
+	[[nodiscard]] float getRandomFloat() noexcept {
+		return static_cast<float>(xorShift32() >> 8U) * 0x1p-24F;
+	}
 
-			const auto draw = [this, n] noexcept {
-				return std::uint64_t { xorShift32() - 1U } * n;
-			};
+	// Integer in [0, n) by multiply-shift without rejection: fast, with a
+	// relative bias of order n / 2^32. Returns 0 for n <= 1.
+	[[nodiscard]] result_type getRandomInt(const result_type n) noexcept {
+		if (n <= 1U) { return 0U; }
+		const auto product = std::uint64_t { xorShift32() - 1U } * n;
+		return static_cast<result_type>(product >> 32U);
+	}
 
-			auto product = draw();
-			if (product % range < n) {
-				const auto threshold = range % n;
-				while (product % range < threshold) {
-					product = draw();
-				}
-			} return static_cast<result_type>(product / range);
-		}
+	// Unbiased integer in [0, n): Lemire's method over the R = 2^32 - 1 source
+	// values x in [0, R), with result = x*n / R and low = x*n % R. The surplus
+	// draws are exactly those with low < R % n and are rejected. As R % n < n,
+	// the threshold R % n (a hardware division) is computed only when low < n.
+	// That path has probability about n / R, so it is rare only for small n.
+	// Returns 0 for n <= 1.
+	[[nodiscard]] result_type getRandomIntUnbiased(const result_type n) noexcept {
+		if (n <= 1U) { return 0U; }
+		constexpr std::uint64_t range { max() };
+		const auto draw = [this, n] noexcept { return std::uint64_t { xorShift32() - 1U } * n; };
 
-	private:
-		// Zero is the absorbing state of XorShift and is remapped.
-		[[nodiscard]] static constexpr result_type sanitise(const result_type seed) noexcept {
-			return seed == 0U ? default_seed : seed;
-		}
+		auto product = draw();
+		if (product % range < n) {
+			const auto threshold = range % n;
+			while (product % range < threshold) { product = draw(); }
+		} return static_cast<result_type>(product / range);
+	}
 
-		std::atomic<result_type> state_ { default_seed };
+private:
+	// Zero is the absorbing state of XorShift and is remapped.
+	[[nodiscard]] static constexpr result_type sanitise(const result_type seed) noexcept {
+		return seed == 0U ? default_seed : seed;
+	}
 
-		static_assert(std::atomic<result_type>::is_always_lock_free);
+	std::atomic<result_type> state_ { default_seed };
+	static_assert(std::atomic<result_type>::is_always_lock_free);
 };
 
 static_assert(std::uniform_random_bit_generator<XorShift32>);
 static_assert(XorShift32::step(1U) == 270'369U);
+static_assert(XorShift32::make_seed(0U) != 0U);
