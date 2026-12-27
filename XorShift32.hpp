@@ -33,12 +33,7 @@ namespace xorshift32 {
 	// nearby inputs yield well separated seeds.
 	[[nodiscard]] constexpr std::uint32_t make_seed(const std::uint64_t value) noexcept {
 		auto x = static_cast<std::uint32_t>(value ^ (value >> 32U));
-		x ^= x >> 16U;
-		x *= 0x85EB'CA6BU;
-		x ^= x >> 13U;
-		x *= 0xC2B2'AE35U;
-		x ^= x >> 16U;
-		return sanitise(x);
+		x ^= x >> 16U; x *= 0x85EB'CA6BU; x ^= x >> 13U; x *= 0xC2B2'AE35U; x ^= x >> 16U; return sanitise(x);
 	}
 
 	// Non-cryptographic seed from Unix time in nanoseconds. Pass a distinct
@@ -72,11 +67,7 @@ namespace xorshift32 {
 		using result_type = std::uint32_t;
 
 		[[nodiscard]] static constexpr result_type min() noexcept { return 1U; }
-
-		[[nodiscard]] static constexpr result_type max() noexcept {
-			return std::numeric_limits<result_type>::max();
-		}
-
+		[[nodiscard]] static constexpr result_type max() noexcept { return std::numeric_limits<result_type>::max(); }
 		constexpr XorShift32() noexcept = default;
 
 		// The seed is used as given (0 is remapped). Small seeds yield weakly
@@ -87,14 +78,11 @@ namespace xorshift32 {
 
 		// Advances the state by one step and returns the new state.
 		[[nodiscard]] constexpr result_type xorShift32() noexcept { return state_ = step(state_); }
-
 		[[nodiscard]] constexpr result_type operator()() noexcept { return xorShift32(); }
 
 		// Float in [0, 1) from the upper 24 bits. Zero has 255 preimages and every
 		// other value 256, because state 0 is unreachable.
-		[[nodiscard]] constexpr float getRandomFloat() noexcept {
-			return static_cast<float>(xorShift32() >> 8U) * 0x1p-24F;
-		}
+		[[nodiscard]] constexpr float getRandomFloat() noexcept { return static_cast<float>(xorShift32() >> 8U) * 0x1p-24F; }
 
 		// Integer in [0, n) by multiply-shift without rejection: fast, with a
 		// relative bias of order n / 2^32. Returns 0 for n <= 1.
@@ -111,19 +99,12 @@ namespace xorshift32 {
 		[[nodiscard]] constexpr result_type getRandomIntUnbiased(const result_type n) noexcept {
 			if (n <= 1U) { return 0U; }
 			constexpr std::uint64_t range { max() };
-
-			const auto draw = [this, n] noexcept {
-				return std::uint64_t { xorShift32() - 1U } * n;
-			};
-
+			const auto draw = [this, n] noexcept { return std::uint64_t { xorShift32() - 1U } * n; };
 			auto product = draw();
 			if (product % range < n) {
 				const auto threshold = range % n;
-				while (product % range < threshold) {
-					product = draw();
-				}
-			}
-			return static_cast<result_type>(product / range);
+				while (product % range < threshold) { product = draw(); }
+			} return static_cast<result_type>(product / range);
 		}
 
 	private:
