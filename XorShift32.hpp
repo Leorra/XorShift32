@@ -46,6 +46,7 @@ namespace xorshift32 {
 	[[nodiscard]] inline std::uint32_t time_seed(const std::uint64_t stream = 0U) noexcept {
 		const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
 		const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(since_epoch).count();
+		// A negative count converts modulo 2^64, which is well defined.
 		return make_seed(static_cast<std::uint64_t>(ns) + stream);
 	}
 
