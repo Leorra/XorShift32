@@ -1,19 +1,21 @@
 # XorShift32
 
-Header-only, lock-free, thread-safe C++23 implementation of Marsaglia’s `XorShift32` pseudo-random number generator, modelling `std::uniform_random_bit_generator`.
+Header-only, lock-free, thread-safe C++23 implementation of Marsaglia’s XorShift32 pseudo-random number generator, modelling `std::uniform_random_bit_generator`.
 
-Not cryptographically secure.
+**Not cryptographically secure.**
 
 ## Properties
 
-- **Period and domain:** shifts `(13, 17, 5)`; period `2^32 - 1`; outputs in `[1, 2^32 - 1]`. A zero seed is remapped to `default_seed` (`1337`).
+- **Period and domain:** shifts `(13, 17, 5)`; period 2^32 - 1; outputs in `[1, 2^32 - 1]`. A zero seed is remapped to `default_seed` (`1337`).
 - **Concurrency:** an atomic `compare_exchange_weak` loop with `std::memory_order_relaxed`. No step is lost or duplicated, but the distribution of outputs among threads is non-deterministic.
 - **Ownership:** neither copyable nor movable.
 
 ## Interface
 
+Everything is in namespace `xorshift32`. `default_seed`, `sanitise`, `step`, `make_seed` and `time_seed` are free; the other entries are members of `XorShift32`.
+
 | Member | Description |
-| :--- | :--- |
+|---|---|
 | `operator()`, `xorShift32()` | Next raw value |
 | `setSeed(seed)` | Reset the state |
 | `make_seed(value)` | Fold 64 bits into a non-zero 32-bit seed (MurmurHash3 finalizer) |
@@ -31,9 +33,18 @@ Both integer helpers return `0` when `n <= 1`.
 #include <print>
 
 int main() {
-    XorShift32 rng { XorShift32::time_seed() };
+    xorshift32::XorShift32 rng { xorshift32::time_seed() };
 
     std::println("raw   = {}", rng());
     std::println("value = {}", rng.getRandomIntUnbiased(100));
     std::println("unit  = {}", rng.getRandomFloat());
 }
+```
+
+Requires `<print>` for the example (GCC 14 or later with `-std=c++23`).
+
+## Limitations
+
+- Statistical quality is lower than that of PCG or xoshiro.
+- Contending threads serialise on one atomic. For hot loops, use one instance per thread.
+- Equal seeds yield identical streams. Distinct seeds, including those from different `stream` numbers, do not guarantee distinct or non-overlapping streams.
